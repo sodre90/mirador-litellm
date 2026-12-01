@@ -82,6 +82,39 @@ describe("the statusline", () => {
   });
 });
 
+describe("conversationSpend", () => {
+  const spendStorage = storageInMemory();
+  const spendContext = (conversationId: string, sessionId: string | null, setting: (id: string) => string | null): StatuslineContext => ({
+    conversationId,
+    conversationTitle: `Conversation ${conversationId}`,
+    sessionId,
+    agent: "pi",
+    profile: "Sandbox",
+    createdAt: Date.now() - 3_600_000,
+    profileSetting: setting,
+    storage: spendStorage,
+  });
+
+  test("returns null when the gateway is off, unconfigured, or has no logged requests", async () => {
+    expect(await litellm.conversationSpend!(spendContext("c-off", "session-1", () => null), null)).toBeNull();
+    expect(await litellm.conversationSpend!(spendContext("c-none", "unlogged-session", gatewaySettings(gateway.url)), null)).toBeNull();
+    expect(await litellm.conversationSpend!(spendContext("c-nosess", null, gatewaySettings(gateway.url)), null)).toBeNull();
+  });
+
+  test("returns timestamped request costs for the conversation and filters by since", async () => {
+    const all = await litellm.conversationSpend!(spendContext("c-room", "session-1", gatewaySettings(gateway.url)), null);
+    const expectedAt = Date.parse(`${today}T09:00:00Z`);
+    expect(all).toEqual({
+      entries: [
+        { at: expectedAt, amount: 0.4, currency: "USD" },
+        { at: expectedAt, amount: 0.35, currency: "USD" },
+      ],
+    });
+    const after = await litellm.conversationSpend!(spendContext("c-room", "session-1", gatewaySettings(gateway.url)), expectedAt + 1);
+    expect(after).toEqual({ entries: [] });
+  });
+});
+
 describe("Test connection", () => {
   test("says which key it reached the gateway with, and what you spent today", async () => {
     expect(await litellm.checkProfile!(gatewaySettings(gateway.url))).toBe(`Reached LiteLLM 1.99.0 at ${gateway.url} with the key laptop of user-1: $4.00 spent today.`);

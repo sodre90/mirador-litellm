@@ -352,6 +352,22 @@ export interface StatuslineContext {
   storage: CanvasPluginStorage;
 }
 
+/** One billed request a plugin knows of for a conversation: when it ran (epoch ms) and what it cost. Plugin API 27 brought it. */
+export interface SpendEntry {
+  at: number;
+  amount: number;
+  currency: string;
+}
+
+/**
+ * What a plugin knows a conversation actually cost, in place of its agent's estimate: timestamped entries (for period
+ * filtering and per-turn attribution) or a total when only the whole conversation's spend is known. Plugin API 27 brought it.
+ */
+export interface ConversationSpend {
+  entries?: SpendEntry[];
+  total?: { amount: number; currency: string };
+}
+
 /** One figure a plugin shows in a conversation's statusline. Plugin API 14 brought it. */
 export interface StatuslineChip {
   text: string;
@@ -442,6 +458,12 @@ export interface CanvasHost<Data = unknown> {
    * answers at once from what the plugin already knows, and fetches on timers of its own. Plugin API 14 brought it.
    */
   statusline?(context: StatuslineContext): StatuslineChip[];
+  /**
+   * What the conversation actually cost (since `since`, or all of it when null), e.g. from a gateway's logs, in place of
+   * the agent's own estimate. Return null when the plugin does not track this conversation's profile or has no figure yet.
+   * Plugin API 27 brought it.
+   */
+  conversationSpend?(context: StatuslineContext, since: number | null): ConversationSpend | null | Promise<ConversationSpend | null>;
   /**
    * Checks what a profile set for the plugin, e.g. that a server answers at the URL and with the key given: the Profiles
    * dialog's Test connection button, before the profile is saved. `setting` reads the settings as `profileSetting` does.

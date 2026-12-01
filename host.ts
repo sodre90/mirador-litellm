@@ -2,7 +2,7 @@ import type { CanvasHost, CanvasPluginStorage, PluginWindowContext, ProfilesSett
 import { rerunIfSpent } from "./src/access-key.ts";
 import { addDays, dayOf } from "./src/calendar.ts";
 import { chipsOf, money, problemChip, type ShownFigures } from "./src/chips.ts";
-import { baseOf, dailySpendOf, keyInfoOf, versionOf, type GatewayAddress } from "./src/gateway.ts";
+import { baseOf, dailySpendOf, keyInfoOf, timeOf, versionOf, type GatewayAddress } from "./src/gateway.ts";
 import { recordsIn, remember } from "./src/records.ts";
 import { SpendCache, gatewayIdOf } from "./src/spend.ts";
 import { gatewayLabel, windowStateOf, type WindowGateway } from "./src/window-state.ts";
@@ -105,6 +105,29 @@ const litellm: CanvasHost = {
     void gateway.spend.refresh();
     void requests?.refresh();
     return chipsOf({ shown, spend: gateway.spend, requests, action: { gateway: gateway.id, conversation: context.conversationId }, now: Date.now() });
+  },
+
+  async conversationSpend(context, since) {
+    if (!usesGateway(context.profileSetting)) return null;
+    const address = addressOf(context.profileSetting);
+    if (!address) return null;
+    const gateway = cache.gateway(address);
+    const record = rememberConversation(context.storage, context.conversationId, gateway.id, {
+      title: context.conversationTitle,
+      profile: context.profile,
+      sessionId: context.sessionId,
+      createdAt: context.createdAt,
+    });
+    const requests = cache.requestsOf(context.conversationId, record);
+    if (!requests) return null;
+    await requests.refresh();
+    if (!requests.value || requests.value.length === 0) return null;
+    const entries = requests.value.flatMap((request) => {
+      const at = timeOf(request.startedAt);
+      if (at === null || (since !== null && at < since)) return [];
+      return [{ at, amount: request.spend, currency: "USD" }];
+    });
+    return { entries };
   },
 
   async checkProfile(setting) {
