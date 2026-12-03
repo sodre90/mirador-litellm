@@ -92,6 +92,14 @@ describe("the key's command", () => {
     expect(await child.stopped()).toBe(true);
   });
 
+  test("a child it leaves running in a session of its own, out of the group's reach, doesn't keep it waiting", async () => {
+    const child = childNoted("own-session");
+    const started = Date.now();
+    expect(await keyPrintedBy(`perl -MPOSIX -e 'setsid(); sleep 30' & echo $! > '${child.pidFile}'; echo sk-own-session`, 2000)).toBe("sk-own-session");
+    expect(Date.now() - started).toBeLessThan(1500);
+    process.kill(Number(readFileSync(child.pidFile, "utf8")));
+  });
+
   test("says why it gave no key, without what it printed", async () => {
     await expect(keyPrintedBy("kill -9 $$")).rejects.toThrow("The access key's command was stopped by SIGKILL.");
     await expect(keyPrintedBy("echo sk-secret; echo 'not in the keychain' >&2; exit 44")).rejects.toThrow("The access key's command failed (exit 44): not in the keychain");

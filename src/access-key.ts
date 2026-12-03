@@ -45,7 +45,8 @@ function killGroup(pid: number) {
 /**
  * What the command prints, run in a process group of its own, which is killed as a whole after `timeoutMs`: a child of
  * the command that holds its output would keep it waiting otherwise. A child it leaves running once it exits, such as
- * `(sleep 30 &)`, gets PIPES_GRACE_MS, and the exit code judges the run.
+ * `(sleep 30 &)`, gets PIPES_GRACE_MS, and the exit code judges the run. A child that left the group for a session of
+ * its own outlives the kill, so what the output held by then counts.
  */
 export async function keyPrintedBy(command: string, timeoutMs = COMMAND_MS): Promise<string> {
   if (process.platform === "win32") throw new GatewayProblem("An access key written as !command works on macOS and Linux only.");
@@ -60,9 +61,10 @@ export async function keyPrintedBy(command: string, timeoutMs = COMMAND_MS): Pro
   const exitCode = await run.exited;
   clearTimeout(timer);
   const pipesClosed = Promise.all([printed.done, complaint.done]);
-  await Promise.race([pipesClosed, Bun.sleep(PIPES_GRACE_MS)]);
+  const pipesClosedOrGraceOver = () => Promise.race([pipesClosed, Bun.sleep(PIPES_GRACE_MS)]);
+  await pipesClosedOrGraceOver();
   killGroup(run.pid);
-  await pipesClosed;
+  await pipesClosedOrGraceOver();
   if (timedOut) throw new GatewayProblem(`The access key's command didn't finish within ${timeoutMs / 1000} seconds.`);
   if (run.signalCode) throw new GatewayProblem(`The access key's command was stopped by ${run.signalCode}.`);
   const firstLine = complaint.text().trim().split("\n")[0]?.slice(0, 200);
