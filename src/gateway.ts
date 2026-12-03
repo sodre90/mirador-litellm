@@ -1,6 +1,7 @@
+import { keyRunOf, refused } from "./access-key.ts";
 import type { Day } from "./calendar.ts";
 
-/** Where a profile's gateway answers, and the key it reads with. The key never leaves the host. */
+/** Where a profile's gateway answers, and the key it reads with, typed out or as `!command` that prints it. The key never leaves the host. */
 export interface GatewayAddress {
   url: string;
   key: string;
@@ -79,8 +80,10 @@ const textOf = (value: unknown) => (typeof value === "string" && value ? value :
 /** What went wrong asking the gateway, in words that name neither the key nor what the gateway said back. */
 export class GatewayProblem extends Error {}
 
+const isRefusal = (status: number) => status === 401 || status === 403;
+
 function problemOfStatus(status: number, path: string, url: string) {
-  if (status === 401 || status === 403) return new GatewayProblem(`The gateway refused the access key (HTTP ${status}).`);
+  if (isRefusal(status)) return new GatewayProblem(`The gateway refused the access key (HTTP ${status}).`);
   if (status === 404) return new GatewayProblem(`${url} has no ${path}: is it a LiteLLM proxy?`);
   return new GatewayProblem(`The gateway answered HTTP ${status} to ${path}.`);
 }
@@ -96,38 +99,90 @@ function problemOfFailure(error: unknown, url: string) {
 /** Where the proxy's own routes are: an OpenAI-style address ending in /v1 has them at its root. */
 export const baseOf = (url: string) => url.trim().replace(/\/+$/, "").replace(/\/v1$/, "");
 
-async function getJson({ url, key }: GatewayAddress, path: string, query: Record<string, string | number> = {}): Promise<Json> {
-  const base = baseOf(url);
+const fetchFrom = (target: string, key: string) =>
+  fetch(target, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(ANSWER_MS) });
+
+/**
+ * Whether the gateway still takes the key, which every valid key may ask /key/info: a refusal elsewhere can be the
+ * route's, such as /spend/* for a key without the spend routes. "unknown" when the gateway couldn't be asked.
+ */
+async function takesKey(base: string, key: string): Promise<"taken" | "refused" | "unknown"> {
+  try {
+    const response = await fetchFrom(`${base}/key/info`, key);
+    await response.body?.cancel();
+    if (isRefusal(response.status)) return "refused";
+    return response.ok ? "taken" : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+interface Answer {
+  answer: Json;
+  /** The key the request went with, which a command may have printed. */
+  sent: string;
+}
+
+/**
+ * Asks the gateway with the profile's key. A key its command printed that the gateway refuses is run again, and the
+ * request sent once more, only when the key had worked before. A refusal of the route alone keeps the key.
+ */
+interface Asking {
+  query?: Record<string, string | number>;
+  /** False for a route that answers without a key, whose answer proves nothing of it. */
+  routeNeedsKey?: boolean;
+  /** The request was sent once already, with the key a rotation replaced. */
+  retried?: boolean;
+}
+
+async function ask(address: GatewayAddress, path: string, asking: Asking = {}): Promise<Answer> {
+  const { query = {}, routeNeedsKey = true, retried = false } = asking;
+  const base = baseOf(address.url);
   const search = new URLSearchParams(Object.entries(query).map(([name, value]) => [name, String(value)]));
   const target = `${base}${path}${search.size > 0 ? `?${search}` : ""}`;
+  const run = keyRunOf(address.key);
+  const sent = run ? await run.key : address.key.trim();
   let response: Response;
   try {
-    response = await fetch(target, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal: AbortSignal.timeout(ANSWER_MS) });
+    response = await fetchFrom(target, sent);
   } catch (error) {
     throw problemOfFailure(error, base);
+  }
+  if (run && isRefusal(response.status)) {
+    await response.body?.cancel();
+    const verdict = run.spent || path === "/key/info" ? "refused" : await takesKey(base, sent);
+    if (verdict === "refused") {
+      const rotated = run.accepted;
+      refused(address.key, run);
+      if (rotated && !retried) return ask(address, path, { ...asking, retried: true });
+    } else if (verdict === "taken") run.accepted = true;
+    throw problemOfStatus(response.status, path, base);
   }
   if (!response.ok) {
     await response.body?.cancel();
     throw problemOfStatus(response.status, path, base);
   }
+  if (run && routeNeedsKey) run.accepted = true;
   const answer: unknown = await response.json().catch(() => null);
   if (!isObject(answer)) throw new GatewayProblem(`The gateway's answer to ${path} wasn't what a LiteLLM proxy sends.`);
-  return answer;
+  return { answer, sent };
 }
+
+const getJson = async (address: GatewayAddress, path: string, query: Record<string, string | number> = {}) => (await ask(address, path, { query })).answer;
 
 /** The proxy's version, from its readiness check; null when it doesn't say. */
 export async function versionOf(address: GatewayAddress): Promise<string | null> {
-  return textOf((await getJson(address, "/health/readiness")).litellm_version);
+  return textOf((await ask(address, "/health/readiness", { routeNeedsKey: false })).answer.litellm_version);
 }
 
 /** The key as the proxy knows it; its id is the proxy's hash of it, never the key itself, which a proxy may echo back. */
 export async function keyInfoOf(address: GatewayAddress): Promise<KeyInfo> {
-  const answer = await getJson(address, "/key/info");
+  const { answer, sent } = await ask(address, "/key/info");
   const info = isObject(answer.info) ? answer.info : {};
   return {
     alias: textOf(info.key_alias) ?? textOf(info.key_name),
     userId: textOf(info.user_id),
-    keyId: [textOf(answer.key), textOf(info.token)].find((id) => id !== null && id !== address.key.trim()) ?? null,
+    keyId: [textOf(answer.key), textOf(info.token)].find((id) => id !== null && id !== sent) ?? null,
     spend: typeof info.spend === "number" ? info.spend : null,
     maxBudget: typeof info.max_budget === "number" ? info.max_budget : null,
     budgetDuration: textOf(info.budget_duration),
